@@ -1,0 +1,695 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local LP = Players.LocalPlayer
+
+local Steal = {
+    AutoStealEnabled = false,
+    StealRadius = 62,
+    StealDuration = 0.3,
+    Mode = "Half",
+    HalfFireRange = 10,
+    HalfHoldMin = 1.3,
+    HalfHoldMax = 2.6,
+    HalfEntryDelay = 0.3,
+    Data = {}
+}
+local isStealing, stealStartTime, autoConn = false, nil, nil
+
+local function isMyPlotByName(plotName)
+    local plots = workspace:FindFirstChild("Plots")
+    local plot = plots and plots:FindFirstChild(plotName)
+    if not plot then return false end
+
+    local sign = plot:FindFirstChild("PlotSign")
+    local yourBase = sign and sign:FindFirstChild("YourBase")
+
+    return yourBase
+        and yourBase:IsA("BillboardGui")
+        and yourBase.Enabled == true
+        or false
+end
+local function findNearestPrompt()
+    local char = LP.Character
+    local root = char and (
+        char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("UpperTorso")
+        or char:FindFirstChild("Torso")
+    )
+
+    local plots = workspace:FindFirstChild("Plots")
+    if not root or not plots then return nil end
+
+    local nearest, distance = nil, math.huge
+    for _, plot in ipairs(plots:GetChildren()) do
+        if plot:IsA("Model") and not isMyPlotByName(plot.Name) then
+            local podiums = plot:FindFirstChild("AnimalPodiums")
+
+            if podiums then
+                for _, podium in ipairs(podiums:GetChildren()) do
+                    local base, spawn = podium:FindFirstChild("Base"), nil
+                    spawn = base and base:FindFirstChild("Spawn")
+                    if spawn then
+                        local d = (spawn.Position - root.Position).Magnitude
+
+                        if d <= Steal.StealRadius and d < distance then
+                            local found
+
+                            local attachment = spawn:FindFirstChild("PromptAttachment")
+                            local candidates =
+                                attachment and attachment:GetChildren()
+                                or spawn:GetDescendants()
+                            for _, prompt in ipairs(candidates) do
+                                if prompt:IsA("ProximityPrompt")
+                                    and prompt.ActionText
+                                    and prompt.ActionText:find("Steal") then
+
+                                    found = prompt
+                                    break
+                                end
+                            end
+                            if found then
+                                nearest, distance = found, d
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return nearest
+end
+
+local function promptDistance(prompt)
+    local char = LP.Character
+    local root = char and (
+        char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("UpperTorso")
+        or char:FindFirstChild("Torso")
+    )
+    if not root then return math.huge end
+
+    local part = prompt.Parent
+
+    if part and part:IsA("Attachment") then
+        part = part.Parent
+    end
+
+    if part and part:IsA("BasePart") then
+        return (part.Position - root.Position).Magnitude
+    end
+
+    local ok, position = pcall(function()
+        return prompt.Parent and prompt.Parent.WorldPosition
+    end)
+
+    return ok and position
+        and (position - root.Position).Magnitude
+        or math.huge
+end
+local function executeSteal(prompt)
+    if isStealing then return end
+
+    if not Steal.Data[prompt] then
+        Steal.Data[prompt] = {
+            hold = {},
+            trigger = {},
+            ready = true
+        }
+
+        if getconnections then
+            for _, c in ipairs(getconnections(prompt.PromptButtonHoldBegan)) do
+                if c.Function then
+                    table.insert(Steal.Data[prompt].hold, c.Function)
+                end
+            end
+            for _, c in ipairs(getconnections(prompt.Triggered)) do
+                if c.Function then
+                    table.insert(Steal.Data[prompt].trigger, c.Function)
+                end
+            end
+        end
+    end
+
+    local data = Steal.Data[prompt]
+
+    if not data.ready then return end
+
+    data.ready, isStealing, stealStartTime =
+        false, true, tick()
+
+    task.spawn(function()
+        for _, fn in ipairs(data.hold) do
+            task.spawn(fn)
+        end
+        task.wait(Steal.HalfHoldMin)
+
+        local inRange =
+            promptDistance(prompt) <= Steal.HalfFireRange
+
+        while true do
+            local elapsed = tick() - stealStartTime
+
+            if elapsed > Steal.HalfHoldMax
+                or not prompt.Parent then
+                break
+            end
+
+            if promptDistance(prompt) <= Steal.HalfFireRange then
+                if not inRange then
+                    task.wait(Steal.HalfEntryDelay)
+                end
+                for _, fn in ipairs(data.trigger) do
+                    task.spawn(fn)
+                end
+
+                break
+            end
+
+            task.wait()
+        end
+
+        task.wait(0.05)
+
+        data.ready, isStealing = true, false
+    end)
+end
+
+local function startAutoSteal()
+    if autoConn then return end
+
+    autoConn = RunService.Heartbeat:Connect(function()
+        if Steal.AutoStealEnabled and not isStealing then
+            local prompt = findNearestPrompt()
+            if prompt then
+                executeSteal(prompt)
+            end
+        end
+    end)
+end
+
+local function stopAutoSteal()
+    if autoConn then
+        autoConn:Disconnect()
+        autoConn = nil
+    end
+
+    isStealing = false
+end
+
+_G.AutoSteal = Steal
+
+--// ================================
+--// NOVA HUD - AUTO GRAB
+--// ================================
+
+_G.AutoSteal = Steal
+
+local old = LP.PlayerGui:FindFirstChild("StealProgressScreenGui")
+if old then
+    old:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "StealProgressScreenGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 200
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = LP.PlayerGui
+
+--// CORES
+local BLACK = Color3.fromRGB(8, 10, 9)
+local GREEN = Color3.fromRGB(46, 204, 113)
+local GREEN_DARK = Color3.fromRGB(25, 120, 60)
+local WHITE = Color3.fromRGB(235, 235, 235)
+local GRAY = Color3.fromRGB(40, 50, 45)
+local RED = Color3.fromRGB(231, 76, 60)
+
+--// TAMANHO DA HUD
+local hudScale = 1
+
+local BASE_W = 470
+local BASE_H = 62
+
+--// CONTAINER
+local shell = Instance.new("Frame")
+shell.Name = "ModernHUD"
+shell.Size = UDim2.fromOffset(BASE_W, BASE_H)
+shell.Position = UDim2.new(0.5, 0, 1, -25)
+shell.AnchorPoint = Vector2.new(0.5, 1)
+shell.BackgroundColor3 = BLACK
+shell.BorderSizePixel = 0
+shell.ClipsDescendants = true
+shell.Active = true
+shell.ZIndex = 1
+shell.Parent = gui
+
+Instance.new("UICorner", shell).CornerRadius = UDim.new(1, 0)
+
+--// IMAGEM DE FUNDO
+local interfaceBackground = Instance.new("ImageLabel")
+interfaceBackground.Name = "InterfaceBackground"
+interfaceBackground.BackgroundColor3 = BLACK
+interfaceBackground.BackgroundTransparency = 0
+interfaceBackground.Size = UDim2.fromScale(1, 1)
+interfaceBackground.Position = UDim2.fromOffset(0, 0)
+interfaceBackground.Image = "rbxassetid://131846919795706"
+interfaceBackground.ImageTransparency = 0
+interfaceBackground.ScaleType = Enum.ScaleType.Crop
+interfaceBackground.ZIndex = 1
+interfaceBackground.Parent = shell
+
+Instance.new("UICorner", interfaceBackground).CornerRadius = UDim.new(1, 0)
+
+--// ESCURECIMENTO DA IMAGEM
+local shade = Instance.new("Frame")
+shade.Name = "BackgroundShade"
+shade.Size = UDim2.fromScale(1, 1)
+shade.BackgroundColor3 = BLACK
+shade.BackgroundTransparency = 0.35
+shade.BorderSizePixel = 0
+shade.ZIndex = 2
+shade.Parent = shell
+
+Instance.new("UICorner", shade).CornerRadius = UDim.new(1, 0)
+
+--// BORDA
+local outline = Instance.new("UIStroke")
+outline.Thickness = 1
+outline.Color = Color3.fromRGB(255, 255, 255)
+outline.Transparency = 0.35
+outline.Parent = shell
+
+--// ================================
+--// BOTÃO -
+--// ================================
+
+local minus = Instance.new("TextButton")
+minus.Name = "MinusButton"
+minus.Size = UDim2.fromOffset(22, 22)
+minus.Position = UDim2.fromOffset(10, 20)
+minus.BackgroundColor3 = GRAY
+minus.BackgroundTransparency = 0.05
+minus.BorderSizePixel = 0
+minus.Text = "−"
+minus.TextColor3 = Color3.fromRGB(180, 180, 180)
+minus.Font = Enum.Font.GothamBold
+minus.TextSize = 14
+minus.AutoButtonColor = false
+minus.ZIndex = 10
+minus.Parent = shell
+
+Instance.new("UICorner", minus).CornerRadius = UDim.new(1, 0)
+
+--// ================================
+--// BOTÃO +
+--// ================================
+
+local plus = Instance.new("TextButton")
+plus.Name = "PlusButton"
+plus.Size = UDim2.fromOffset(22, 22)
+plus.Position = UDim2.fromOffset(37, 20)
+plus.BackgroundColor3 = GRAY
+plus.BackgroundTransparency = 0.05
+plus.BorderSizePixel = 0
+plus.Text = "+"
+plus.TextColor3 = Color3.fromRGB(180, 180, 180)
+plus.Font = Enum.Font.GothamBold
+plus.TextSize = 14
+plus.AutoButtonColor = false
+plus.ZIndex = 10
+plus.Parent = shell
+
+Instance.new("UICorner", plus).CornerRadius = UDim.new(1, 0)
+
+--// ================================
+--// BRAINROT
+--// ================================
+
+local brainrot = Instance.new("TextLabel")
+brainrot.Name = "BrainrotBadge"
+brainrot.Size = UDim2.fromOffset(86, 32)
+brainrot.Position = UDim2.fromOffset(67, 15)
+brainrot.BackgroundColor3 = GREEN
+brainrot.BorderSizePixel = 0
+brainrot.Text = "BRAINROT"
+brainrot.TextColor3 = Color3.fromRGB(10, 31, 18)
+brainrot.Font = Enum.Font.GothamBlack
+brainrot.TextSize = 11
+brainrot.TextXAlignment = Enum.TextXAlignment.Center
+brainrot.ZIndex = 10
+brainrot.Parent = shell
+
+Instance.new("UICorner", brainrot).CornerRadius = UDim.new(1, 0)
+
+--// ================================
+--// BARRA
+--// ================================
+
+local progressBack = Instance.new("Frame")
+progressBack.Name = "GrabProgress"
+progressBack.Size = UDim2.fromOffset(155, 30)
+progressBack.Position = UDim2.fromOffset(160, 16)
+progressBack.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+progressBack.BackgroundTransparency = 0.35
+progressBack.BorderSizePixel = 0
+progressBack.ClipsDescendants = true
+progressBack.ZIndex = 8
+progressBack.Parent = shell
+
+Instance.new("UICorner", progressBack).CornerRadius = UDim.new(0, 7)
+
+local progressStroke = Instance.new("UIStroke")
+progressStroke.Thickness = 1
+progressStroke.Color = Color3.fromRGB(255, 255, 255)
+progressStroke.Transparency = 0.7
+progressStroke.Parent = progressBack
+
+local fill = Instance.new("Frame")
+fill.Name = "ProgressFill"
+fill.Size = UDim2.new(0, 0, 1, 0)
+fill.Position = UDim2.fromOffset(0, 0)
+fill.BackgroundColor3 = GREEN_DARK
+fill.BorderSizePixel = 0
+fill.ZIndex = 9
+fill.Parent = progressBack
+
+Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 7)
+
+local fillGradient = Instance.new("UIGradient")
+fillGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(
+        0,
+        Color3.fromRGB(25, 120, 60)
+    ),
+    ColorSequenceKeypoint.new(
+        1,
+        Color3.fromRGB(20, 90, 50)
+    )
+})
+fillGradient.Parent = fill
+
+--// PORCENTAGEM
+local progressText = Instance.new("TextLabel")
+progressText.Name = "ProgressText"
+progressText.BackgroundTransparency = 1
+progressText.Size = UDim2.fromScale(1, 1)
+progressText.Position = UDim2.fromOffset(0, 0)
+progressText.Text = "0%"
+progressText.TextColor3 = WHITE
+progressText.Font = Enum.Font.GothamBold
+progressText.TextSize = 12
+progressText.TextStrokeTransparency = 0.5
+progressText.ZIndex = 11
+progressText.Parent = progressBack
+
+--// ================================
+--// FPS
+--// ================================
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Name = "FPS"
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.Size = UDim2.fromOffset(58, 22)
+fpsLabel.Position = UDim2.fromOffset(325, 11)
+fpsLabel.Text = "-- FPS"
+fpsLabel.TextColor3 = RED
+fpsLabel.Font = Enum.Font.GothamBlack
+fpsLabel.TextSize = 13
+fpsLabel.TextXAlignment = Enum.TextXAlignment.Center
+fpsLabel.ZIndex = 10
+fpsLabel.Parent = shell
+
+--// ================================
+--// PING
+--// ================================
+
+local pingLabel = Instance.new("TextLabel")
+pingLabel.Name = "Ping"
+pingLabel.BackgroundTransparency = 1
+pingLabel.Size = UDim2.fromOffset(58, 22)
+pingLabel.Position = UDim2.fromOffset(390, 11)
+pingLabel.Text = "--ms"
+pingLabel.TextColor3 = RED
+pingLabel.Font = Enum.Font.GothamBold
+pingLabel.TextSize = 13
+pingLabel.TextXAlignment = Enum.TextXAlignment.Center
+pingLabel.ZIndex = 10
+pingLabel.Parent = shell
+
+--// ================================
+--// TAMANHO DA INTERFACE
+--// ================================
+
+local function updateScale()
+
+    shell.Size = UDim2.fromOffset(
+        math.floor(BASE_W * hudScale),
+        math.floor(BASE_H * hudScale)
+    )
+
+end
+
+minus.Activated:Connect(function()
+
+    hudScale = math.clamp(
+        hudScale - 0.1,
+        0.65,
+        1.5
+    )
+
+    updateScale()
+
+end)
+
+plus.Activated:Connect(function()
+
+    hudScale = math.clamp(
+        hudScale + 0.1,
+        0.65,
+        1.5
+    )
+
+    updateScale()
+
+end)
+
+--// ================================
+--// ARRASTAR NO CELULAR/PC
+--// ================================
+
+local dragging = false
+local wasDragged = false
+local dragStart
+local startPosition
+
+shell.InputBegan:Connect(function(input)
+
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+
+        dragging = true
+        wasDragged = false
+
+        dragStart = input.Position
+        startPosition = shell.Position
+
+        input.Changed:Connect(function()
+
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+
+        end)
+
+    end
+
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+
+    if not dragging then
+        return
+    end
+
+    if input.UserInputType ~= Enum.UserInputType.MouseMovement
+        and input.UserInputType ~= Enum.UserInputType.Touch then
+        return
+    end
+
+    local dx = input.Position.X - dragStart.X
+    local dy = input.Position.Y - dragStart.Y
+
+    if math.abs(dx) > 4 or math.abs(dy) > 4 then
+        wasDragged = true
+    end
+
+    local camera = workspace.CurrentCamera
+
+    if not camera then
+        return
+    end
+
+    local viewport = camera.ViewportSize
+    local size = shell.AbsoluteSize
+
+    local x = math.clamp(
+        startPosition.X.Scale * viewport.X
+        + startPosition.X.Offset
+        + dx,
+
+        size.X / 2,
+        viewport.X - size.X / 2
+    )
+
+    local y = math.clamp(
+        startPosition.Y.Scale * viewport.Y
+        + startPosition.Y.Offset
+        + dy,
+
+        size.Y,
+        viewport.Y
+    )
+
+    shell.Position = UDim2.fromOffset(x, y)
+    shell.AnchorPoint = Vector2.new(0.5, 1)
+
+end)
+
+--// ================================
+--// FPS REAL
+--// ================================
+
+local frames = 0
+local fpsTimer = 0
+
+RunService.RenderStepped:Connect(function(dt)
+
+    frames += 1
+    fpsTimer += dt
+
+    if fpsTimer >= 1 then
+
+        local fps = math.round(
+            frames / fpsTimer
+        )
+
+        fpsLabel.Text =
+            tostring(fps) .. " FPS"
+
+        frames = 0
+        fpsTimer = 0
+
+    end
+
+end)
+
+--// ================================
+--// PING
+--// ================================
+
+task.spawn(function()
+
+    while gui.Parent do
+
+        local ping = "--"
+
+        pcall(function()
+
+            local network =
+                Stats:FindFirstChild("Network")
+
+            local serverStats =
+                network
+                and network:FindFirstChild("ServerStatsItem")
+
+            local dataPing =
+                serverStats
+                and serverStats:FindFirstChild("Data Ping")
+
+            if dataPing then
+
+                local value =
+                    dataPing:GetValue()
+
+                if value then
+                    ping =
+                        tostring(math.round(value))
+                end
+
+            end
+
+        end)
+
+        pingLabel.Text =
+            ping .. "ms"
+
+        task.wait(1)
+
+    end
+
+end)
+
+--// ================================
+--// PROGRESSO DO GRAB
+--// ================================
+
+local displayed = 0
+
+RunService.RenderStepped:Connect(function(dt)
+
+    local target = 0
+
+    if isStealing and stealStartTime then
+
+        local elapsed =
+            tick() - stealStartTime
+
+        target = math.clamp(
+            elapsed /
+            math.max(
+                Steal.HalfHoldMin,
+                0.01
+            ),
+
+            0,
+            1
+        )
+
+    end
+
+    displayed +=
+        (target - displayed)
+        * math.clamp(dt * 15, 0, 1)
+
+    local percent =
+        math.floor(
+            math.clamp(
+                displayed,
+                0,
+                1
+            ) * 100
+        )
+
+    fill.Size =
+        UDim2.new(
+            displayed,
+            0,
+            1,
+            0
+        )
+
+    progressText.Text =
+        tostring(percent) .. "%"
+
+end)
+
+--// ================================
+--// AUTO GRAB
+--// ================================
+
+Steal.AutoStealEnabled = true
+pcall(startAutoSteal)
